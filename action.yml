@@ -13,6 +13,14 @@ inputs:
   file:
     description: The name of the SVG on the mezura-badge branch.
     default: badge.svg
+  push:
+    description: Push the SVG to the mezura-badge branch. With false the step draws the SVG at the path output and leaves the branch as it is.
+    default: 'true'
+
+outputs:
+  path:
+    description: The SVG this step drew, under the runner's temporary directory.
+    value: ${{ steps.draw.outputs.path }}
 
 runs:
   using: composite
@@ -20,28 +28,40 @@ runs:
     - name: Download mezura
       shell: bash
       env:
-        MEZURA_VERSION: v3.4.0
+        MEZURA_VERSION: v3.5.0
+        MEZURA_SHA256: f67e586ae645ac9be999c8435a69199c72e1f4f6b2fc2c5cb8dd06e5594716dc
       run: |
         if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
           echo "::error::mezura badge needs a Linux X64 runner, found $RUNNER_OS $RUNNER_ARCH"
           exit 1
         fi
+        archive="$RUNNER_TEMP/mezura-$MEZURA_VERSION.tar.gz"
+        curl -fsSL -o "$archive" "https://github.com/subamanis/mezura/releases/download/$MEZURA_VERSION/mezura-$MEZURA_VERSION-linux-x86_64.tar.gz"
+        if ! echo "$MEZURA_SHA256  $archive" | sha256sum -c --status; then
+          echo "::error::the mezura $MEZURA_VERSION archive does not match the SHA-256 this release of the action expects"
+          exit 1
+        fi
         mkdir -p "$RUNNER_TEMP/mezura-bin"
-        curl -fsSL "https://github.com/subamanis/mezura/releases/download/$MEZURA_VERSION/mezura-$MEZURA_VERSION-linux-x86_64.tar.gz" \
-          | tar xz --strip-components=1 -C "$RUNNER_TEMP/mezura-bin"
+        tar xzf "$archive" --strip-components=1 -C "$RUNNER_TEMP/mezura-bin"
 
     - name: Draw the badge
+      id: draw
       shell: bash
       env:
         ARGS: ${{ inputs.args }}
+        FILE: ${{ inputs.file }}
       run: |
-        printf '%s\n' "$ARGS" | xargs "$RUNNER_TEMP/mezura-bin/mezura" > "$RUNNER_TEMP/mezura-badge.svg"
-        if [ ! -s "$RUNNER_TEMP/mezura-badge.svg" ]; then
+        svg="$RUNNER_TEMP/mezura-badge/$FILE"
+        mkdir -p "$(dirname "$svg")"
+        printf '%s\n' "$ARGS" | xargs "$RUNNER_TEMP/mezura-bin/mezura" > "$svg"
+        if [ ! -s "$svg" ]; then
           echo "::error::mezura wrote nothing to the output"
           exit 1
         fi
+        echo "path=$svg" >> "$GITHUB_OUTPUT"
 
     - name: Push the badge to the mezura-badge branch
+      if: inputs.push == 'true'
       shell: bash
       env:
         FILE: ${{ inputs.file }}
@@ -58,7 +78,7 @@ runs:
           *) exit "$found" ;;
         esac
         mkdir -p "$(dirname "$branch/$FILE")"
-        cp "$RUNNER_TEMP/mezura-badge.svg" "$branch/$FILE"
+        cp "$RUNNER_TEMP/mezura-badge/$FILE" "$branch/$FILE"
         cd "$branch"
         if [ -z "$(git status --porcelain)" ]; then
           echo "$FILE is unchanged"
